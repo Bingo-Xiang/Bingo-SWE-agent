@@ -47,6 +47,8 @@ class LitellmModelConfig(BaseModel):
 
 
 class LitellmModel:
+    additional_tools: dict[str, type[BaseModel]] = {}
+
     abort_exceptions: list[type[Exception]] = [
         litellm.exceptions.UnsupportedParamsError,
         litellm.exceptions.NotFoundError,
@@ -58,6 +60,21 @@ class LitellmModel:
 
     def __init__(self, *, config_class: Callable = LitellmModelConfig, **kwargs):
         self.config = config_class(**kwargs)
+        self.tools = [BASH_TOOL]
+        for name, model in self.additional_tools.items():
+            parameters = model.model_json_schema()
+            description = parameters.pop("description", "")
+            parameters.pop("title", None)
+            self.tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": description,
+                        "parameters": parameters,
+                    },
+                }
+            )
         if self.config.litellm_model_registry and Path(self.config.litellm_model_registry).is_file():
             litellm.utils.register_model(json.loads(Path(self.config.litellm_model_registry).read_text()))
 
@@ -66,7 +83,7 @@ class LitellmModel:
             return litellm.completion(
                 model=self.config.model_name,
                 messages=messages,
-                tools=[BASH_TOOL],
+                tools=self.tools,
                 **(self.config.model_kwargs | kwargs),
             )
         except litellm.exceptions.AuthenticationError as e:
@@ -132,6 +149,7 @@ class LitellmModel:
             tool_calls,
             format_error_template=self.config.format_error_template,
             template_kwargs={"finish_reason": response.choices[0].finish_reason},
+            additional_tools=self.additional_tools,
         )
 
     def format_message(self, **kwargs) -> dict:

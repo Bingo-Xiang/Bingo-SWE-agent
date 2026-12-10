@@ -6,6 +6,7 @@ There are three modes:
 - yolo: commands issued by the LM are executed immediately without confirmation
 """
 
+import json
 import re
 import sys
 from typing import Literal, NoReturn
@@ -124,7 +125,12 @@ class InteractiveAgent(DefaultAgent):
     def execute_actions(self, message: dict) -> list[dict]:
         # Override to handle user confirmation and confirm_exit, with try/finally to preserve partial outputs
         actions = message.get("extra", {}).get("actions", [])
-        commands = [action["command"] for action in actions]
+        commands = [
+            action["command"]
+            if "command" in action
+            else f"{action['name']}({json.dumps(action['arguments'], ensure_ascii=False)})"
+            for action in actions
+        ]
         outputs = []
         try:
             self._ask_confirmation_or_interrupt(commands)
@@ -165,6 +171,8 @@ class InteractiveAgent(DefaultAgent):
     def _ask_confirmation_or_interrupt(self, commands: list[str]) -> None:
         if not any(self._should_ask_confirmation(c) for c in commands):
             return
+        for command in commands:
+            console.print(command, markup=False, highlight=False)
         prompt = (
             f"[bold yellow]Execute {len(commands)} action(s)?[/] [green][bold]Enter[/] to confirm[/], "
             "[red]type [bold]comment[/] to reject[/], or [blue][bold]/h[/] to show available commands[/]\n"

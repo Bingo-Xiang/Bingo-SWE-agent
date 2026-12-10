@@ -6,6 +6,11 @@ preds.json
 *.traj.json
 .env
 .mini-config/
+.env.*
+!.env.example
+.bingo/
+*.pem
+*.key
 traj.json
 .claude/**
 .vscode/**

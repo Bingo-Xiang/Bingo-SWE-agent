@@ -4,6 +4,7 @@ import json
 import time
 
 from jinja2 import StrictUndefined, Template
+from pydantic import BaseModel, ValidationError
 
 from minisweagent.exceptions import FormatError
 from minisweagent.models.utils.openai_multimodal import expand_multimodal_content
@@ -28,7 +29,11 @@ BASH_TOOL = {
 
 
 def parse_toolcall_actions(
-    tool_calls: list, *, format_error_template: str, template_kwargs: dict | None = None
+    tool_calls: list,
+    *,
+    format_error_template: str,
+    template_kwargs: dict | None = None,
+    additional_tools: dict[str, type[BaseModel]] | None = None,
 ) -> list[dict]:
     """Parse tool calls from the response. Raises FormatError if unknown tool or invalid args.
 
@@ -58,10 +63,21 @@ def parse_toolcall_actions(
             args = json.loads(tool_call.function.arguments)
         except Exception as e:
             error_msg = f"Error parsing tool call arguments: {e}."
-        if tool_call.function.name != "bash":
-            error_msg += f"Unknown tool '{tool_call.function.name}'."
-        if not isinstance(args, dict) or "command" not in args:
-            error_msg += "Missing 'command' argument in bash tool call."
+        name = tool_call.function.name
+        if name == "bash":
+            if not isinstance(args, dict) or "command" not in args:
+                error_msg += "Missing 'command' argument in bash tool call."
+            else:
+                action = {"command": args["command"], "tool_call_id": tool_call.id}
+        elif schema := (additional_tools or {}).get(name):
+            try:
+                validated = schema.model_validate(args)
+                action = {"name": name, "arguments": validated.model_dump(), "tool_call_id": tool_call.id}
+            except ValidationError as e:
+                fields = ", ".join(".".join(map(str, error["loc"])) for error in e.errors())
+                error_msg += f"Invalid arguments for '{name}' ({fields or 'expected an object'})."
+        else:
+            error_msg += f"Unknown tool '{name}'."
         if error_msg:
             raise FormatError(
                 {
@@ -72,7 +88,7 @@ def parse_toolcall_actions(
                     "extra": {"interrupt_type": "FormatError"},
                 }
             )
-        actions.append({"command": args["command"], "tool_call_id": tool_call.id})
+        actions.append(action)
     return actions
 
 
