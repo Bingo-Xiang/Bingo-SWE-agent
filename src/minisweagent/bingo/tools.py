@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from urllib3.exceptions import HTTPError
 
 from minisweagent import Environment
+from minisweagent.bingo.browser import BrowserAction, BrowserTool
 from minisweagent.bingo.web import WebConfig, WebRead, WebSearch, WebTools
 from minisweagent.models.litellm_model import LitellmModel
 
 
 class BingoModel(LitellmModel):
-    additional_tools = {"web_search": WebSearch, "web_read": WebRead}
+    additional_tools = {"web_search": WebSearch, "web_read": WebRead, "browser": BrowserAction}
 
     def serialize(self) -> dict:
         data = super().serialize()
@@ -22,6 +23,7 @@ class BingoModel(LitellmModel):
 class BingoEnvironment:
     shell: Environment
     web: WebTools
+    browser: BrowserTool
 
     @property
     def config(self):
@@ -52,6 +54,8 @@ class BingoEnvironment:
             return self.web.search(**args)
         if name == "web_read":
             return self.web.read(**args)
+        if name == "browser":
+            return self.browser.execute(**args)
         raise ValueError(f"Unknown tool: {name}")
 
 

@@ -5,8 +5,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bingo-swe-agent"
-version = "0.1.0"
-description = "Bingo SWE Agent, a fork of mini-SWE-agent with Web tools"
+version = "0.2.0"
+description = "Bingo SWE Agent, a fork of mini-SWE-agent with Web and browser tools"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE.md"}
@@ -49,6 +49,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+browser = ["playwright>=1.48"]
+
 full = [
     "bingo-swe-agent[dev]",
     "swe-rex>=1.4.0",

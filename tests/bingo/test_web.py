@@ -11,7 +11,7 @@ from minisweagent.models.utils.actions_toolcall import parse_toolcall_actions
 
 def test_web_actions_use_the_same_tool_call_ids_and_validate_before_execution():
     model = BingoModel(model_name="openai/gpt-4o-mini")
-    assert [tool["function"]["name"] for tool in model.tools] == ["bash", "web_search", "web_read"]
+    assert [tool["function"]["name"] for tool in model.tools] == ["bash", "web_search", "web_read", "browser"]
     call = SimpleNamespace(id="web-1", function=SimpleNamespace(name="web_search", arguments='{"query":"pathlib"}'))
 
     actions = parse_toolcall_actions(
