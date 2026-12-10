@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bingo-swe-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "Bingo SWE Agent, a fork of mini-SWE-agent with Web and browser tools"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -86,8 +86,9 @@ contree = [
 
 [project.urls]
 Documentation = "https://mini-swe-agent.com/latest/"
-Repository = "https://github.com/SWE-agent/mini-swe-agent"
-"Bug Tracker" = "https://github.com/SWE-agent/mini-swe-agent/issues"
+Repository = "https://github.com/Bingo-Xiang/Bingo-SWE-agent"
+"Bug Tracker" = "https://github.com/Bingo-Xiang/Bingo-SWE-agent/issues"
+Upstream = "https://github.com/SWE-agent/mini-swe-agent"
 
 [project.scripts]
 bingo-swe-agent = "minisweagent.run.bingo:app"

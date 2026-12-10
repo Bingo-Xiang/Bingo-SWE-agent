@@ -1,7 +1,10 @@
 import ipaddress
+import json
 import os
+import re
 import socket
 import ssl
+from pathlib import Path
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import urllib3
@@ -30,6 +33,13 @@ class WebRead(ToolArguments):
 class WebConfig(ToolArguments):
     hosts: list[str] = ["docs.python.org", "playwright.dev"]
     max_chars: int = Field(default=8000, ge=256, le=30000)
+    snapshot: Path | None = None
+
+
+class WebDocument(ToolArguments):
+    url: str
+    title: str
+    text: str
 
 
 class WebTools:
@@ -38,8 +48,23 @@ class WebTools:
         self.hosts = {host.lower() for host in config.hosts}
         if any(not host or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789.-" for c in host) for host in self.hosts):
             raise ValueError("Web hosts must be plain DNS hostnames.")
+        self.documents = None
+        if config.snapshot:
+            rows = json.loads(config.snapshot.read_text(encoding="utf-8"))
+            pages = [WebDocument.model_validate(row) for row in rows]
+            self.documents = {page.url: page for page in pages}
 
     def search(self, query: str, limit: int) -> list[dict]:
+        if self.documents is not None:
+            terms = set(re.findall(r"\w+", query.lower()))
+            matches = []
+            for page in self.documents.values():
+                if score := len(terms.intersection(re.findall(r"\w+", f"{page.title} {page.text}".lower()))):
+                    matches.append((score, page))
+            return [
+                {"title": page.title, "url": page.url, "snippet": page.text[:500]}
+                for _, page in sorted(matches, key=lambda match: match[0], reverse=True)[:limit]
+            ]
         token = os.environ.get("BRAVE_SEARCH_API_KEY")
         if not self.hosts or not token:
             raise ValueError("Set BRAVE_SEARCH_API_KEY and configure bingo.web.hosts for live search.")
@@ -64,6 +89,10 @@ class WebTools:
             pool.close()
 
     def read(self, url: str) -> dict:
+        if self.documents is not None:
+            if url not in self.documents:
+                raise ValueError("This URL is not present in the configured documentation snapshot.")
+            return {"url": url, "text": self.documents[url].text[: self.config.max_chars]}
         for _ in range(4):
             target = urlsplit(url)
             host = target.hostname
@@ -77,8 +106,9 @@ class WebTools:
             path = quote(target.path or "/", safe="/%:@!$&'()*+,;=~")
             if target.query:
                 path += "?" + quote(target.query, safe="%/:?@!$&'()*+,;=~")
+            address = _public_address(host)
             pool = urllib3.HTTPSConnectionPool(
-                _public_address(host),
+                f"[{address}]" if ":" in address else address,
                 server_hostname=host,
                 assert_hostname=host,
                 ssl_context=ssl.create_default_context(),
@@ -115,9 +145,10 @@ class WebTools:
 
 def _public_address(host: str) -> str:
     addresses = list(dict.fromkeys(item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)))
-    if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+    parsed = [ipaddress.ip_address(address) for address in addresses]
+    if not parsed or any(not address.is_global or address.is_multicast for address in parsed):
         raise ValueError("Web host must resolve to public addresses.")
-    return addresses[0]
+    return next((address for address in addresses if ":" not in address), addresses[0])
 
 
 def _page_text(value: str, mime: str) -> str:

@@ -19,16 +19,19 @@ from minisweagent.utils.serialize import recursive_merge
 
 
 def _find_bash() -> str:
+    git = shutil.which("git.exe")
     candidates = [
         os.getenv("MSWEA_BASH_EXECUTABLE", ""),
-        shutil.which("bash.exe") or "",
-        shutil.which("bash") or "",
+        str(Path(git).parent.parent / "bin" / "bash.exe") if git else "",
         r"D:\git\Git\bin\bash.exe",
         r"C:\Program Files\Git\bin\bash.exe",
         r"C:\Program Files\Git\usr\bin\bash.exe",
+        shutil.which("bash.exe") or "",
+        shutil.which("bash") or "",
     ]
+    wsl_launcher = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "bash.exe"
     for candidate in candidates:
-        if candidate and Path(candidate).is_file():
+        if candidate and Path(candidate).is_file() and Path(candidate).resolve() != wsl_launcher.resolve():
             return candidate
     raise RuntimeError(
         "Git Bash was not found. Install Git for Windows or set MSWEA_BASH_EXECUTABLE "

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from minisweagent.bingo.context import ContextConfig
 from minisweagent.bingo.tools import BingoModel
 from minisweagent.bingo.web import WebConfig, WebTools, _page_text, _public_address
 from minisweagent.exceptions import FormatError
@@ -10,7 +11,7 @@ from minisweagent.models.utils.actions_toolcall import parse_toolcall_actions
 
 
 def test_web_actions_use_the_same_tool_call_ids_and_validate_before_execution():
-    model = BingoModel(model_name="openai/gpt-4o-mini")
+    model = BingoModel(model_name="openai/gpt-4o-mini", context=ContextConfig())
     assert [tool["function"]["name"] for tool in model.tools] == ["bash", "web_search", "web_read", "browser"]
     call = SimpleNamespace(id="web-1", function=SimpleNamespace(name="web_search", arguments='{"query":"pathlib"}'))
 
