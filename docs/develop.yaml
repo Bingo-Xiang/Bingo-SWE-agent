@@ -1,0 +1,21 @@
+# Example configuration for bingo-swe-agent develop.
+# Store this outside a clean Git target.
+agent:
+  cost_limit: 3.0
+  wall_time_limit_seconds: 900
+bingo:
+  multi_agent:
+    workers: 2
+    calls: 120
+    max_tasks: 32
+    seconds: 120
+    repair_limit: 2
+    read_roots: ["."]
+    write_roots: ["."]
+    # Requires a prebuilt local Linux image with the project's dependencies.
+    # check_image: project-ci:local
+    # worker_checks:
+    #   - [python, -m, pytest, -q, -p, "no:cacheprovider", tests/unit]
+    # checks:
+    #   - [python, -m, pytest, -q, -p, "no:cacheprovider"]
+    # check_timeout: 90

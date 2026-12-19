@@ -290,7 +290,13 @@ class RunScheduler:
         return self.tasks[task_id]
 
     def _files(self, request: DelegateRequest) -> dict:
-        return snapshot(self.root, self.roots, request.read_paths)
+        return snapshot(
+            self.root,
+            self.roots,
+            request.read_paths,
+            create=tuple(request.create_paths),
+            development=self.config.development,
+        )
 
     def ensure_open(self) -> None:
         if self.closed or time.monotonic() >= self.deadline:
@@ -326,6 +332,10 @@ class RunScheduler:
 
     def _validate_request(self, request: DelegateRequest) -> None:
         editing = bool(request.write_paths)
+        if (request.create_paths or request.peers) and (not self.config.development or not editing or request.role):
+            raise ValueError("Creation and peer channels require a development editor")
+        if not set(request.create_paths) <= set(request.write_paths):
+            raise ValueError("New paths must be writable")
         if editing:
             if (
                 not self.config.write_roots
@@ -344,8 +354,8 @@ class RunScheduler:
             if self.workspace is None:
                 self.workspace = Workspace(self.root, self.events.parent, self.config)
             self.workspace.require_clean()
-            self.workspace.authorize(request.write_paths)
-            if not set(request.read_paths).issubset(self.workspace.tracked):
+            self.workspace.authorize(request.write_paths, request.create_paths)
+            if not (set(request.read_paths) - set(request.create_paths)).issubset(self.workspace.tracked):
                 raise ValueError("Editor inputs must be tracked")
 
     def _publish(self, change: Replan, initial: bool) -> dict:
@@ -489,6 +499,8 @@ class RunScheduler:
         task.started = time.monotonic()
         task.handle = WorkerHandle()
         payload = {
+            "development": self.config.development and bool(task.request.write_paths) and not task.request.role,
+            "mailbox": str(self.events.parent / "messages.sqlite3"),
             "identity": task.identity(),
             "files": task.files,
             "model": self.model,
@@ -498,6 +510,9 @@ class RunScheduler:
             "task": {
                 "objective": self.goal,
                 "task_id": task.task_id,
+                "request_id": task.request.request_id,
+                "peers": task.request.peers,
+                "create_paths": task.request.create_paths,
                 "graph_version": self.graph_version,
                 "inbox": task.inbox(self.run_id),
                 "role": task.request.role.model_dump() if task.request.role else None,
@@ -533,7 +548,12 @@ class RunScheduler:
             response = handle.run(payload)
             if response.get("status") == "Submitted" and not handle.stopped:
                 response["artifact"] = self.workspace.collect(
-                    label, payload["files"], payload["task"]["write_paths"], response["edits"], versions
+                    label,
+                    payload["files"],
+                    payload["task"]["write_paths"],
+                    response["edits"],
+                    versions,
+                    payload["task"]["create_paths"],
                 )
         except (OSError, ValueError, SyntaxError, RecursionError) as error:
             response.update(status=f"{label}: {error}", **payload["identity"])
@@ -758,7 +778,7 @@ class RunScheduler:
                 self._check_overlap(task)
                 if task.request.write_paths:
                     self.workspace.require_clean()
-                    self.workspace.authorize(task.request.write_paths)
+                    self.workspace.authorize(task.request.write_paths, task.request.create_paths)
                     self.workspace.verified = None
             task.reset_attempt()
             self._change(task, "waiting")

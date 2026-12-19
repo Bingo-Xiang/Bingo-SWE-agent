@@ -72,7 +72,53 @@ class Provider(BaseHTTPRequestHandler):
         messages = payload["messages"]
         tools = {tool["function"]["name"] for tool in payload["tools"]}
         seen = [m for m in messages if m["role"] == "tool"]
-        if "integrate_tasks" in tools:
+        if "plan_project" in tools:
+            name = "plan_project"
+            args = {
+                "stack": ["Python"],
+                "rationale": "No external dependencies",
+                "decisions": ["Keep pure functions"],
+                "rounds": [
+                    {
+                        "tasks": [
+                            {
+                                "key": key,
+                                "goal": "create module",
+                                "write": ["app/" + key + ".py"],
+                                "acceptance": ["valid"],
+                            }
+                            for key in ["a", "b"]
+                        ]
+                    },
+                    {
+                        "tasks": [
+                            {
+                                "key": "main",
+                                "goal": "connect functions",
+                                "read": ["app/a.py", "app/b.py"],
+                                "write": ["app/main.py"],
+                                "acceptance": ["import both"],
+                            }
+                        ]
+                    },
+                ],
+            }
+        elif "review_round" in tools:
+            assert "diff --git" in json.loads(messages[1]["content"])["patch"]
+            name, args = "review_round", {"accepted": True, "feedback": "ok"}
+        elif "write_file" in tools:
+            task = json.loads(messages[1]["content"])
+            path = task["write_paths"][0]
+            text = "def value(): return 42\n"
+            if path == "app/main.py":
+                text = "from . import a, b\n" if json.loads(task["objective"])["repair_feedback"] else "def invalid(:\n"
+            name, args = [
+                ("write_file", {"path": path, "content": text}),
+                ("run_tests", {}),
+                ("read_file", {"path": path}),
+                ("submit_result", {"summary": "changed", "evidence": [{"path": path, "line": 1}]}),
+            ][len(seen)]
+        elif "integrate_tasks" in tools:
             replies = [json.loads(m["content"].split("\n", 1)[1]) for m in seen]
             step = len(replies)
             if step < 2:
@@ -588,3 +634,28 @@ def test_resume_editor_reverify_and_apply_once(repo, provider):
         restored.close(suspend=True)
     with pytest.raises(ValueError, match="Reconcile"):
         RunScheduler(resume, repo, "edit", provider, {})
+
+
+def test_develop_from_empty_and_recall(tmp_path, provider):
+    result = CliRunner().invoke(
+        app,
+        [
+            "develop",
+            "--root",
+            str(tmp_path),
+            "-t",
+            "write modules",
+            "-m",
+            provider["model_name"],
+            "-c",
+            "model.model_kwargs=" + json.dumps(provider["model_kwargs"]),
+            "--apply",
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert (tmp_path / "app" / "main.py").read_text() == "from . import a, b\n"
+    assert not (tmp_path / ".git").exists()
+    history = json.loads(next(tmp_path.glob(".bingo/build-*/rounds.json")).read_text())
+    assert len(history) == 3 and "failure" in history[1] and history[-1]["attempt"] == 2
+    memory = CliRunner().invoke(app, ["memory", "--root", str(tmp_path)])
+    assert "Keep pure functions" in memory.output and "fixture-only" not in memory.output

@@ -25,6 +25,9 @@ class MultiAgentConfig(ToolArguments):
     check_image: str = ""
     checks: list[list[str]] = Field(default_factory=list, max_length=8)
     check_timeout: int = Field(default=120, ge=1, le=900)
+    development: bool = False
+    worker_checks: list[list[str]] = Field(default_factory=list, max_length=8)
+    repair_limit: int = Field(default=2, ge=0, le=5)
     max_replans: int = Field(default=8, ge=1, le=64)
     max_no_progress: int = Field(default=3, ge=1, le=16)
     run_seconds: int = Field(default=3600, ge=1, le=86400)
@@ -59,6 +62,8 @@ class DelegateRequest(ToolArguments):
     acceptance: list[Text] = Field(min_length=1, max_length=5)
     read_paths: list[Text] = Field(min_length=1, max_length=16)
     write_paths: list[Text] = Field(default_factory=list, max_length=16)
+    create_paths: list[Text] = Field(default_factory=list, max_length=16)
+    peers: list[Identifier] = Field(default_factory=list, max_length=16)
     capabilities: list[Text] = Field(default_factory=lambda: ["read_code"], min_length=1)
     depends_on: list[Identifier] = Field(default_factory=list, max_length=8)
     budget: Budget = Field(default_factory=Budget)
@@ -111,7 +116,7 @@ class ApplyIntegration(ToolArguments):
 
 
 EDIT_PROMPT = """
-You can also delegate independent changes to existing tracked files using capability edit_code.
+You can also delegate independent changes to tracked files using capability edit_code.
 Include each write_paths entry in read_paths. Never delegate overlapping edits or dependent modules in one batch.
 Inspect the patch for every pending_review before review_task. Accepted edits remain isolated.
 Once all tasks finish, call integrate_tasks. Inspect the combined patch and impacted tests/interfaces.
@@ -200,7 +205,9 @@ SOURCE_SUFFIXES = frozenset(
 )
 
 
-def snapshot(root: Path, roots: list[Path], paths: list[str]) -> dict[str, str]:
+def snapshot(
+    root: Path, roots: list[Path], paths: list[str], *, create: tuple[str, ...] = (), development: bool = False
+) -> dict[str, str]:
     files = {}
     remaining = 256_000
     for name in paths:
@@ -211,7 +218,15 @@ def snapshot(root: Path, roots: list[Path], paths: list[str]) -> dict[str, str]:
             or ":" in name
             or rel.as_posix() != name
             or "\x00" in name
-            or rel.suffix.lower() not in SOURCE_SUFFIXES
+            or (
+                rel.suffix.lower() not in SOURCE_SUFFIXES
+                and not (
+                    development
+                    and rel.suffix.lower()
+                    in {".json", ".toml", ".yaml", ".yml", ".mjs", ".cjs", ".mts", ".cts", ".scss"}
+                )
+            )
+            or any(part.lower() in {"node_modules", "__pycache__"} or Path(part).is_reserved() for part in rel.parts)
             or any(
                 p.startswith(".") or p.endswith((" ", ".")) or p.lower() in {"credentials", "secrets"}
                 for p in rel.parts
@@ -225,9 +240,16 @@ def snapshot(root: Path, roots: list[Path], paths: list[str]) -> dict[str, str]:
         current = root
         for part in rel.parts:
             current /= part
+            if name in create and not current.exists() and not current.is_symlink():
+                break
             info = current.lstat()
             if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError("Links are not allowed")
+        if name in create:
+            if path.exists() or path.is_symlink() or path.resolve() != path:
+                raise ValueError("New file target already exists or is redirected")
+            files[name] = ""
+            continue
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve() != path:
             raise ValueError("Expected a regular source file")
         with path.open("rb") as stream:

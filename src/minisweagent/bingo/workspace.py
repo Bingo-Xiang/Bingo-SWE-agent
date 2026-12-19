@@ -72,8 +72,8 @@ class Workspace:
             raise ValueError("Set write_roots inside the workspace")
         if (
             config.check_image.startswith("-")
-            or bool(config.check_image) != bool(config.checks)
-            or any(not cmd for cmd in config.checks)
+            or bool(config.check_image) != bool(config.checks or config.worker_checks)
+            or any(not cmd or not cmd[0] for cmd in config.checks + config.worker_checks)
         ):
             raise ValueError("Provide check_image and nonempty checks together")
         if git(root, "rev-parse", "--show-prefix").strip():
@@ -102,13 +102,18 @@ class Workspace:
         if oid(self.root) != self.base or any(not item.startswith("?? .bingo/") for item in dirty):
             raise ValueError("Base changed or working tree is dirty. Use read-only delegation.")
 
-    def authorize(self, paths: list[str]) -> None:
+    def authorize(self, paths: list[str], create: list[str] | None = None) -> None:
         if self.applied:
             raise ValueError("Batch already applied")
-        if len(set(paths)) != len(paths) or not set(paths).issubset(self.tracked):
+        additions = set(create or [])
+        if additions and (
+            not self.config.development or not additions <= set(paths) or additions.intersection(self.tracked)
+        ):
+            raise ValueError("Invalid creation scope")
+        if len({p.casefold() for p in paths}) != len(paths) or not (set(paths) - additions).issubset(self.tracked):
             raise ValueError("Only unique existing tracked files are writable")
         for path in paths:
-            snapshot(self.root, self.roots, [path])
+            snapshot(self.root, self.roots, [path], create=tuple(additions), development=self.config.development)
 
     def tree(self, label: str) -> Path:
         path = self.folder / label
@@ -116,12 +121,21 @@ class Workspace:
         return path
 
     def collect(
-        self, label: str, files: dict[str, str], allowed: list[str], edits: dict[str, str], dependencies: dict
+        self,
+        label: str,
+        files: dict[str, str],
+        allowed: list[str],
+        edits: dict[str, str],
+        dependencies: dict,
+        create: list[str] | None = None,
     ) -> dict:
         if not edits or not set(edits).issubset(allowed):
             raise ValueError("Missing or out-of-scope changes")
         work = self.folder / label
-        original = snapshot(work, [work], list(edits))
+        if not set(create or []) <= edits.keys():
+            raise ValueError("Not all declared files were created")
+        self.authorize(allowed, create)
+        original = snapshot(work, [work], list(edits), create=tuple(create or []), development=self.config.development)
         impact = {}
         for path, text in edits.items():
             if files[path].replace("\r\n", "\n") != original[path].replace("\r\n", "\n"):
@@ -130,11 +144,22 @@ class Workspace:
             if "\r\n" in original[path]:
                 text = text.replace("\n", "\r\n")
             impact[path] = changes(path, original[path], text)
-            (work / path).write_bytes(text.encode())
+            impact[path]["references"] = self.index.symbol_users(path, impact[path]["symbols"])
+            target = work / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb" if path in (create or []) else "wb") as stream:
+                stream.write(text.encode())
+        if create:
+            git(work, "add", "--", *create)
         actual = names(git(work, "diff", "--name-only", "-z", self.base))
         if set(actual) != set(edits) or git(work, "ls-files", "-o", "-z") or oid(work) != self.base:
             raise ValueError("Unexpected worktree changes")
         git(work, "diff", "--check", self.base)
+        for p in actual:
+            if p.endswith(".json"):
+                json.loads((work / p).read_text(encoding="utf-8"))
+        checks = {"checks": ["diff --check", "Python compile where applicable"]}
+        self._checks(work, label, checks, worker=True)
         git(work, "add", "--", *actual)
         git(work, "commit", "-qm", "Bingo " + label)
         head = oid(work)
@@ -151,13 +176,13 @@ class Workspace:
             impact=impact,
             affected=self.index.affected(actual),
             dependencies=dependencies,
-            checks=["diff --check", "Python compile where applicable"],
+            checks=checks["checks"],
         )
         write_report(self.folder / (label + ".json"), report)
         return report
 
-    def _checks(self, work: Path, label: str, report: dict) -> None:
-        for i, command in enumerate(self.config.checks):
+    def _checks(self, work: Path, label: str, report: dict, worker: bool = False) -> None:
+        for i, command in enumerate(self.config.worker_checks if worker else self.config.checks):
             container = "bingo-" + uuid4().hex
             log = self.folder / f"{label}-{i}.log"
             args = [
@@ -195,7 +220,10 @@ class Workspace:
                     raise ValueError(f"Check timed out, see {log}") from error
             report["checks"].append(dict(command=command, code=proc.returncode, log=str(log)))
             if proc.returncode:
-                raise ValueError(f"Check failed, see {log}")
+                with log.open("rb") as output:
+                    output.seek(max(0, log.stat().st_size - 1600))
+                    tail = output.read().decode("utf-8", "replace")
+                raise ValueError(f"Check failed, see {log}: {tail}")
 
     def integrate(self, artifacts: dict[str, dict]) -> dict:
         self.verified = None
@@ -226,7 +254,7 @@ class Workspace:
             report["checks"].append("Git diff and Python compilation")
             patch = self.folder / (label + ".patch")
             patch.write_bytes(git(work, "diff", "--binary", self.base, "HEAD"))
-            integrated = ImpactIndex(work, self.tracked)
+            integrated = ImpactIndex(work, sorted(set(self.tracked) | changed))
             affected = sorted(set(self.index.affected(list(changed))) | set(integrated.affected(list(changed))))
             interfaces = {
                 p: delta["interfaces"]
@@ -239,7 +267,11 @@ class Workspace:
                 changed=sorted(changed),
                 affected=affected,
                 interfaces=interfaces,
-                tests=[p for p in affected if Path(p).name.startswith("test_") or p.endswith("_test.py")],
+                tests=[
+                    p
+                    for p in affected
+                    if Path(p).name.startswith("test_") or p.endswith("_test.py") or ".spec." in p or ".test." in p
+                ],
             )
             for artifact in artifacts.values():
                 own = set(artifact["changed"])
@@ -263,7 +295,7 @@ class Workspace:
         if not reviewed or not report or commit != report["commit"] or self.applied:
             raise ValueError("Review the current verified commit before applying")
         self.require_clean()
-        self.authorize(report["changed"])
+        self.authorize(report["changed"], [p for p in report["changed"] if p not in self.tracked])
         patch = git(self.repo, "diff", "--binary", self.base, commit)
         git(self.root, "apply", "--check", "--whitespace=nowarn", "-", data=patch)
         self.require_clean()

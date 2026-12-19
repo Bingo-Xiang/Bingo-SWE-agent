@@ -1,3 +1,4 @@
+import json
 import os
 from contextlib import ExitStack
 from pathlib import Path
@@ -86,6 +87,10 @@ def run(
                 )
             if multi.write_roots:
                 settings["system_template"] += EDIT_PROMPT + "\nAllowed write roots: {{ write_roots }}"
+                if multi.development:
+                    settings["system_template"] += (
+                        "\nFor new files include the exact name in create_paths, write_paths and read_paths. Parent directories are automatic."
+                    )
             env = SupervisorEnvironment(env, scheduler)
             model_instance = SupervisorModel(scheduler, context=context, **config["model"])
         else:
@@ -95,6 +100,47 @@ def run(
     typer.echo(f"{result['exit_status']} | trajectory: {output}")
     if result["exit_status"] != "Submitted":
         raise typer.Exit(1)
+
+
+@app.command()
+def develop(
+    task: str = typer.Option(..., "--task", "-t"),
+    model: str | None = typer.Option(None, "--model", "-m"),
+    config_spec: list[str] = typer.Option([], "--config", "-c"),
+    root: Path = typer.Option(Path("."), "--root", file_okay=False),
+    plan_only: bool = typer.Option(False, "--plan-only"),
+    apply: bool = typer.Option(False, "--apply", help="Apply reviewed changes to the target checkout."),
+) -> None:
+    """Choose a stack, plan, build in private rounds and deliver one patch."""
+    from minisweagent.bingo.development import Development
+
+    if plan_only and apply:
+        raise typer.BadParameter("--plan-only and --apply are mutually exclusive")
+    try:
+        config = load_config(config_spec, model)
+        root.mkdir(parents=True, exist_ok=True)
+        build = Development(root, task, config)
+        typer.echo(f"Private build: {build.project.folder}")
+        plan = build.plan()
+        typer.echo(plan.model_dump_json(indent=2))
+        if plan_only:
+            return
+        report = build.build(plan)
+        typer.echo(json.dumps(report, indent=2, ensure_ascii=False))
+        if apply:
+            build.project.deliver(plan.stack, plan.decisions)
+            typer.echo("Applied to target. Project memory updated.")
+    except (OSError, ValueError) as error:
+        raise typer.BadParameter(str(error)) from error
+
+
+@app.command()
+def memory(root: Path = typer.Option(Path("."), "--root", exists=True, file_okay=False)) -> None:
+    """Inspect applicable delivery decisions for this project."""
+    from minisweagent.bingo.project import ProjectMemory
+
+    root = root.resolve()
+    typer.echo(json.dumps(ProjectMemory(root).recall([root]), indent=2, ensure_ascii=False))
 
 
 @app.command()
