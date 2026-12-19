@@ -6,6 +6,7 @@ import typer
 
 from minisweagent.agents.interactive import InteractiveAgent
 from minisweagent.bingo.context import ContextConfig
+from minisweagent.bingo.delegation import EDIT_PROMPT, PROMPT, MultiAgentConfig
 from minisweagent.bingo.evaluation import compare_cases
 from minisweagent.bingo.tools import BingoModel, create_environment
 from minisweagent.config import builtin_config_dir, get_config_from_spec
@@ -43,13 +44,44 @@ def run(
     context = ContextConfig.model_validate(config.get("bingo", {}).get("context", {}))
     if compression is not None:
         context.enabled = compression
-    model_instance = BingoModel(context=context, **config["model"])
+    multi = MultiAgentConfig.model_validate(config.get("bingo", {}).get("multi_agent", {}))
     config["agent"].update(output_path=output)
     if yolo:
         config["agent"].update(mode="yolo", confirm_exit=False)
     with ExitStack() as stack:
-        agent = InteractiveAgent(model_instance, create_environment(config, stack), **config["agent"])
-        result = agent.run(task)
+        env = create_environment(config, stack)
+        if multi.enabled:
+            from minisweagent.bingo.scheduler import RunScheduler
+            from minisweagent.bingo.supervisor import SupervisorEnvironment, SupervisorModel
+
+            if config.get("environment", {}).get("environment_class") not in {
+                None,
+                "local",
+                "windows_bash",
+                "git_bash",
+            }:
+                raise typer.BadParameter("Delegation requires a local workspace.")
+            settings = config["agent"]
+            scheduler = RunScheduler(
+                multi,
+                Path(env.config.cwd or "."),
+                task,
+                config["model"],
+                context.model_dump(),
+                settings.get("cost_limit", 3),
+                settings.get("wall_time_limit_seconds", 0),
+            )
+            stack.callback(scheduler.close)
+            typer.echo(f"Delegation events: {scheduler.events}")
+            settings["system_template"] += PROMPT
+            if multi.write_roots:
+                settings["system_template"] += EDIT_PROMPT + "\nAllowed write roots: {{ write_roots }}"
+            env = SupervisorEnvironment(env, scheduler)
+            model_instance = SupervisorModel(scheduler, context=context, **config["model"])
+        else:
+            model_instance = BingoModel(context=context, **config["model"])
+        agent = InteractiveAgent(model_instance, env, **config["agent"])
+        result = agent.run(task, **({"write_roots": multi.write_roots} if multi.enabled and multi.write_roots else {}))
     typer.echo(f"{result['exit_status']} | trajectory: {output}")
     if result["exit_status"] != "Submitted":
         raise typer.Exit(1)
