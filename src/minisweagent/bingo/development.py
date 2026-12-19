@@ -14,6 +14,7 @@ from minisweagent.bingo.scheduler import RunScheduler
 from minisweagent.bingo.web import ToolArguments
 from minisweagent.bingo.worker import ReaderModel
 from minisweagent.bingo.workspace import git, names, write_report
+from minisweagent.exceptions import FormatError
 
 
 class Job(ToolArguments):
@@ -53,6 +54,24 @@ class Reviewer(ReaderModel):
     additional_tools = {"review_round": Verdict}
 
 
+def _format_hint(message: str, tool: str) -> str:
+    if message.startswith("Output truncated"):
+        return "Output truncated. Use a shorter response."
+    if message.startswith("Error parsing"):
+        return "Invalid JSON. Supply one complete JSON object."
+    prefix = f"Invalid arguments for '{tool}' ("
+    if message.startswith(prefix):
+        fields = set().union(*(schema.model_fields for schema in (Plan, Batch, Job, Verdict)))
+        paths = message.removeprefix(prefix).removesuffix(").").split(", ")
+        safe = [p for p in paths if all(k in fields or k.isdecimal() for k in p.split("."))]
+        return "Invalid fields: " + (", ".join(safe[:6])[:300] or "check required and unexpected fields")
+    return "Missing or unexpected tool call."
+
+
+class ToolResponseError(ValueError):
+    """Repeated invalid planner or reviewer responses cannot be fixed by rerunning workers."""
+
+
 class Development:
     def __init__(self, root: Path, goal: str, config: dict):
         options = {"workers": 2, "calls": 120, "max_tasks": 32, "write_roots": ["."]} | config.get("bingo", {}).get(
@@ -73,14 +92,17 @@ class Development:
         self.history = []
         self.repairs = 0
 
+    def _exhausted(self) -> bool:
+        return self.calls <= 0 or (0 < self.cost_limit <= self.spent) or time.monotonic() >= self.deadline
+
     def _budget(self) -> float:
-        if self.calls <= 0 or (self.cost_limit and self.spent >= self.cost_limit) or time.monotonic() >= self.deadline:
+        if self._exhausted():
             raise ValueError("Project budget exhausted")
         return self.cost_limit - self.spent if self.cost_limit else 0
 
     def _ask(self, cls: type[ReaderModel], instruction: str, data: dict) -> dict:
-        self._budget()
-        model = cls(context=self.context, **self.model)
+        template = "{% if finish_reason == 'length' %}Output truncated{% else %}{{ error }}{% endif %}"
+        model = cls(context=self.context, **(self.model | {"format_error_template": template}))
         tool = next(iter(model.additional_tools))
         messages = [
             model.format_message(
@@ -88,13 +110,32 @@ class Development:
             ),
             model.format_message(role="user", content=json.dumps(data, ensure_ascii=False)),
         ]
-        result = model.query(messages, timeout=max(1, self.deadline - time.monotonic()))
-        self.calls -= 1
-        self.spent += result["extra"]["cost"]
-        actions = result["extra"]["actions"]
-        if len(actions) != 1 or actions[0].get("name") != tool:
-            raise ValueError(f"Expected one {tool} action")
-        return actions[0]["arguments"]
+        feedback = ""
+        for attempt in range(1, 5):
+            self._budget()
+            self.calls -= 1
+            request = messages + [model.format_message(role="user", content=feedback)] if feedback else messages
+            try:
+                result = model.query(request, timeout=max(1, self.deadline - time.monotonic()))
+            except FormatError as error:
+                failure = error.messages[0]
+                self.spent += failure["extra"]["cost"]
+                reason = _format_hint(failure["content"], tool)
+            else:
+                self.spent += result["extra"]["cost"]
+                actions = result["extra"]["actions"]
+                reason = "Expected exactly one tool call."
+                if len(actions) == 1 and actions[0].get("name") == tool:
+                    arguments = actions[0]["arguments"]
+                    reason = self._plan_error(Plan.model_validate(arguments)) if cls is Planner else ""
+                    if not reason:
+                        return arguments
+            if self._exhausted():
+                raise ToolResponseError(f"Project budget exhausted after {attempt} attempts at {tool}. {reason}")
+            feedback = f"{reason} Regenerate the full response using only {tool} once. Follow its schema."
+            if cls is Planner:
+                feedback += f" Allow at most {self.calls - 1} calls for jobs and reviews combined."
+        raise ToolResponseError(f"{tool} failed after {attempt} attempts. {reason} Check model tool calling support.")
 
     def plan(self) -> Plan:
         inputs = dict(
@@ -102,7 +143,7 @@ class Development:
             project=self.project.inventory(),
             read_roots=self.policy.read_roots,
             write_roots=self.policy.write_roots,
-            max_calls=self.calls,
+            max_calls=self.calls - 1,
             max_tasks=self.policy.max_tasks,
         )
         data = self._ask(
@@ -111,29 +152,33 @@ class Development:
             "Prefer existing frameworks. No credentials. Plan actual application code and tests. "
             "For empty projects start with entry points and manifests. Each round uses the prior verified tree. "
             "Put imports of newly created modules in later rounds. Parallel jobs must have disjoint reads versus writes. "
-            "Exact relative file paths only. Use unique task keys, include explicit acceptance tests. "
+            "Exact relative file paths only. Use unique ASCII keys (letters, digits, _ or -, max 64). "
+            "Use arrays of strings for stack, decisions, read, write and acceptance. Include explicit acceptance tests. "
             "Each job needs at least three calls. Reserve a review call per round and enough budget for repairs.",
             inputs,
         )
         plan = Plan.model_validate(data)
+        write_report(self.project.plan_file, plan.model_dump())
+        return plan
+
+    def _plan_error(self, plan: Plan) -> str:
         jobs = [job for batch in plan.rounds for job in batch.tasks]
         if len(jobs) > self.policy.max_tasks or len({job.key for job in jobs}) != len(jobs):
-            raise ValueError("Plan exceeds task limit or repeats a key")
+            return "Plan exceeds task limit or repeats a key"
         if sum(j.calls for j in jobs) + len(plan.rounds) > self.calls:
-            raise ValueError("Plan exceeds available call budget")
+            return "Plan exceeds available call budget"
         for batch in plan.rounds:
             for job in batch.tasks:
                 writes = {p.casefold() for p in job.write}
                 if len(writes) != len(job.write) or len(set(job.read + job.write)) > 16:
-                    raise ValueError("Invalid task file set")
+                    return "Use unique writes and at most 16 distinct files per task"
                 if any(
                     writes.intersection(p.casefold() for p in other.read + other.write)
                     for other in batch.tasks
                     if other is not job
                 ):
-                    raise ValueError("Overlapping task scopes in a parallel round")
-        write_report(self.project.plan_file, plan.model_dump())
-        return plan
+                    return "Overlapping task scopes in a parallel round. Move dependent tasks to later rounds."
+        return ""
 
     def _round(self, batch: Batch, plan: Plan, feedback: str) -> dict:
         remaining = self._budget()
@@ -231,7 +276,8 @@ class Development:
                     self.history.append(dict(round=index, attempt=attempt + 1, failure=feedback))
                     write_report(self.project.folder / "rounds.json", self.history)
                     if (
-                        attempt >= self.policy.repair_limit
+                        isinstance(error, ToolResponseError)
+                        or attempt >= self.policy.repair_limit
                         or self.repairs >= self.policy.max_replans
                         or "budget exhausted" in feedback.lower()
                     ):

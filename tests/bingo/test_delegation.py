@@ -103,9 +103,18 @@ class Provider(BaseHTTPRequestHandler):
                     },
                 ],
             }
+            goal = json.loads(messages[1]["content"])["goal"]
+            feedback = messages[-1]["content"] if len(messages) > 2 else ""
+            if goal == "invalid" or (goal == "correct" and "rounds.0.tasks.0.key" not in feedback):
+                args["rounds"][0]["tasks"][0]["key"] = "invalid key"
+                args["fixture-only"] = "private"
+            elif goal == "conflict" and "Overlapping task scopes" not in feedback:
+                args["rounds"][0]["tasks"][0]["write"] = ["app/b.py"]
         elif "review_round" in tools:
             assert "diff --git" in json.loads(messages[1]["content"])["patch"]
             name, args = "review_round", {"accepted": True, "feedback": "ok"}
+            if len(messages) == 2:
+                del args["accepted"]
         elif "write_file" in tools:
             task = json.loads(messages[1]["content"])
             path = task["write_paths"][0]
@@ -634,6 +643,51 @@ def test_resume_editor_reverify_and_apply_once(repo, provider):
         restored.close(suspend=True)
     with pytest.raises(ValueError, match="Reconcile"):
         RunScheduler(resume, repo, "edit", provider, {})
+
+
+@pytest.mark.parametrize("goal", ["correct", "conflict"])
+def test_plan_corrects_invalid_response(tmp_path, provider, goal):
+    from minisweagent.bingo.development import Development
+
+    build = Development(tmp_path, goal, {"model": provider, "agent": {}})
+    assert build.plan().rounds[0].tasks[0].key == "a"
+    assert build.calls == build.policy.calls - 2
+    assert build.spent > 0
+
+
+@pytest.mark.parametrize(("limit", "attempts"), [(10, 4), (2, 2)])
+def test_invalid_plan_stops_without_delivery(tmp_path, provider, limit, attempts):
+    from minisweagent.bingo.development import Development
+
+    config = {"model": provider, "agent": {}, "bingo": {"multi_agent": {"calls": limit}}}
+    build = Development(tmp_path, "invalid", config)
+    with pytest.raises(ValueError, match="rounds.0.tasks.0.key") as failure:
+        build.plan()
+    assert "fixture-only" not in str(failure.value)
+    assert build.calls == limit - attempts
+    assert build.spent > 0
+    assert not build.project.plan_file.exists()
+
+
+def test_plan_cli_reports_fields_without_response(tmp_path, provider):
+    result = CliRunner().invoke(
+        app,
+        [
+            "develop",
+            "--root",
+            str(tmp_path),
+            "-t",
+            "invalid",
+            "--plan-only",
+            "-m",
+            provider["model_name"],
+            "-c",
+            "model.model_kwargs=" + json.dumps(provider["model_kwargs"]),
+        ],
+    )
+    assert result.exit_code == 2
+    assert "plan_project" in result.output and "rounds.0.tasks.0.key" in result.output
+    assert "fixture-only" not in result.output and "Traceback" not in result.output
 
 
 def test_develop_from_empty_and_recall(tmp_path, provider):
