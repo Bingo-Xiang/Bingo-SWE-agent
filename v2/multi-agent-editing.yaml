@@ -1,0 +1,13 @@
+# Run from a clean target checkout. Adjust both scopes for that repository.
+bingo:
+  multi_agent:
+    enabled: true
+    workers: 2
+    read_roots: [src, tests]
+    write_roots: [src, tests]
+    calls: 32
+    seconds: 180
+    # Supply a trusted local CI image and commands for project-specific checks.
+    # check_image: project-ci:local
+    # checks:
+    #   - [python, -m, pytest, -q, -p, "no:cacheprovider"]
