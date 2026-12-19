@@ -2571,6 +2571,7 @@
 
 <h1 id="bingo">Bingo 运行时委派（第二阶段）</h1>
 <p>本文说明默认的只读委派。需要子 Agent 并行修改已有文件时，另见<a href="../multi-agent-editing/">第三阶段并行编辑</a>。</p>
+<p>需要调整依赖、复用上游结果或恢复中断任务时，参见<a href="../multi-agent-recovery/">第四阶段增量重规划与故障恢复</a>。</p>
 <p>在目标仓库运行。使用支持工具调用的模型，凭据沿用 Bingo 的本地配置。以下 PowerShell 示例针对本项目，模型名可替换。</p>
 <div class="highlight"><pre><span></span><code><span class="p">.</span><span class="n">venv</span><span class="p">\</span><span class="n">Scripts</span><span class="p">\</span><span class="n">python</span><span class="p">.</span><span class="n">exe</span> <span class="n">-m</span> <span class="n">minisweagent</span><span class="p">.</span><span class="n">run</span><span class="p">.</span><span class="n">bingo</span> <span class="n">run</span> <span class="n">-m</span> <span class="n">openai</span><span class="p">/</span><span class="n">gpt</span><span class="p">-</span><span class="n">4o-mini</span> <span class="n">-c</span> <span class="n">bingo</span><span class="p">.</span><span class="n">multi_agent</span><span class="p">.</span><span class="n">enabled</span><span class="p">=</span><span class="n">true</span> <span class="n">-c</span> <span class="n">bingo</span><span class="p">.</span><span class="n">multi_agent</span><span class="p">.</span><span class="n">workers</span><span class="p">=</span><span class="n">2</span> <span class="n">-t</span> <span class="s2">"请先用 delegate_task 并发委派两个只读调查，分别分析 src/minisweagent/agents/default.py 的退出路径和 src/minisweagent/bingo/context.py 的压缩边界。核对两份证据并验收，最后总结。"</span>
 </code></pre></div>
