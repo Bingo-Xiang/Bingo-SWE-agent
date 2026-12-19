@@ -64,7 +64,7 @@ def write_report(path: Path, report: dict) -> None:
 
 
 class Workspace:
-    def __init__(self, root: Path, folder: Path, config: MultiAgentConfig):
+    def __init__(self, root: Path, folder: Path, config: MultiAgentConfig, resume_base: str | None = None):
         self.root, self.folder, self.config = root, folder, config
         self.repo = folder / "repo"
         self.roots = [(root / p).resolve() for p in config.write_roots]
@@ -83,12 +83,16 @@ class Workspace:
         self.tracked = names(git(root, "ls-files", "-z"))
         if any(p.startswith(".bingo/") for p in self.tracked):
             raise ValueError("The .bingo directory must be reserved for runtime output")
-        self.repo.mkdir()
-        git(self.repo, "init", "-q")
-        git(self.repo, "fetch", "--quiet", "--no-tags", str(root), "HEAD")
-        if oid(self.repo, "FETCH_HEAD") != self.base:
-            raise ValueError("Base changed during snapshot")
-        git(self.repo, "branch", "baseline", self.base)
+        if resume_base:
+            if resume_base != self.base or oid(self.repo, "refs/heads/baseline") != self.base:
+                raise ValueError("Checkpoint workspace base changed")
+        else:
+            self.repo.mkdir()
+            git(self.repo, "init", "-q")
+            git(self.repo, "fetch", "--quiet", "--no-tags", str(root), "HEAD")
+            if oid(self.repo, "FETCH_HEAD") != self.base:
+                raise ValueError("Base changed during snapshot")
+            git(self.repo, "branch", "baseline", self.base)
         self.index = ImpactIndex(root, self.tracked)
         self.verified: dict | None = None
         self.applied = False

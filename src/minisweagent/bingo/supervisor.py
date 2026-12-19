@@ -1,6 +1,6 @@
 """Opt-in Bingo adapters. Keep the interactive loop and tool confirmation intact."""
 
-from minisweagent.bingo.delegation import TOOLS, ApplyIntegration, DelegateRequest, Integrate, Review
+from minisweagent.bingo.delegation import TOOLS, ApplyIntegration, DelegateRequest, Integrate, Replan, Review
 from minisweagent.bingo.scheduler import RunScheduler
 from minisweagent.bingo.tools import BingoEnvironment, BingoModel
 from minisweagent.exceptions import FormatError, InterruptAgentFlow
@@ -22,6 +22,7 @@ class SupervisorModel(BingoModel):
 
     def query(self, messages: list[dict], **kwargs) -> dict:
         run = self.scheduler
+        run.ensure_open()
         updates = [m["content"] for m in messages if m.get("extra", {}).get("interrupt_type") == "UserNewTask"]
         with run.condition:
             if len(updates) > self.instructions:
@@ -41,9 +42,11 @@ class SupervisorModel(BingoModel):
         except FormatError as error:
             with run.condition:
                 run.spent += error.messages[0].get("extra", {}).get("cost", 0)
+                run.checkpoint()
             raise
         with run.condition:
             run.spent += message["extra"]["cost"]
+            run.checkpoint()
         return message
 
 
@@ -56,6 +59,8 @@ class SupervisorEnvironment(BingoEnvironment):
         run = self.scheduler
         if name == "delegate_task":
             return run.submit(DelegateRequest.model_validate(args))
+        if name == "replan_tasks":
+            return run.replan(Replan.model_validate(args))
         if name == "review_task":
             return run.review(Review.model_validate(args))
         if name == "task_status":

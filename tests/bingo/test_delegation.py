@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,7 +9,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from minisweagent.bingo.delegation import DelegateRequest, MultiAgentConfig, Review, snapshot
+from minisweagent.bingo.checkpoint import LeaseLost, RunStore
+from minisweagent.bingo.delegation import DelegateRequest, MultiAgentConfig, Replan, Review, snapshot
 from minisweagent.bingo.scheduler import RunScheduler
 from minisweagent.bingo.worker import ReadOnlyEnvironment
 from minisweagent.bingo.workspace import Workspace, git, oid
@@ -129,6 +131,14 @@ class Provider(BaseHTTPRequestHandler):
             else:
                 assert "line one" in seen[-1]["content"]
                 name, args = "submit_result", {"summary": task["goal"], "evidence": [{"path": "a.py", "line": 1}]}
+                if task["goal"] == "probe":
+                    if "revised" in seen[-1]["content"]:
+                        args["summary"] = "updated finding"
+                    args["proposal"] = {"operation": "split", "goals": ["one", "two"], "reason": "independent"}
+                    assert task["role"]["name"] == "auditor"
+                if task["goal"] == "consumer":
+                    assert len(task["inbox"]) == len(task["dependencies"]) == 1
+                    assert task["inbox"][0]["task_id"] == task["task_id"]
         body = json.dumps(
             {
                 "id": "test",
@@ -407,3 +417,174 @@ def test_new_import_and_failed_container_check_block_apply(repo):
     assert space.verified is None
     assert not git(repo, "diff")
     assert len(list(directory.glob("merge-*.json"))) == 2
+
+
+def accept(run, task_id):
+    result = run.wait(task_id, 90)
+    assert result["state"] == "pending_review", result
+    run.review(
+        Review(task_id=task_id, attempt_id=result["attempt_id"], input_version=result["input_version"], accept=True)
+    )
+    return result
+
+
+def test_graph_atomic_changes_limits_and_roles(tmp_path):
+    (tmp_path / "a.py").write_text("line one")
+    with closing(RunScheduler(MultiAgentConfig(max_no_progress=3), tmp_path, "goal", {}, {})) as run, run.condition:
+        a = run.submit(request("A"))["task_id"]
+        b = run.submit(request("B", depends_on=[a]))["task_id"]
+        invalid = Replan(change_id="cycle", graph_version=2, operation="dependencies", targets=[a], depends_on=[b])
+        with pytest.raises(ValueError, match="cycle"):
+            run.replan(invalid)
+        bad = request(
+            "privileged",
+            role=dict(name="writer", instructions="edit", tools=["read_file", "replace_text", "submit_result"]),
+        )
+        with pytest.raises(ValueError, match="role"):
+            run.replan(
+                Replan(change_id="bad", graph_version=2, operation="split", targets=[a], additions=[request("x"), bad])
+            )
+        assert run.graph_version == 2 and len(run.tasks) == 2
+        split = Replan(
+            change_id="split", graph_version=2, operation="split", targets=[a], additions=[request("x"), request("y")]
+        )
+        parts = run.replan(split)
+        assert run.replan(split) == parts
+        assert run.status(a)["state"] == "retired"
+        assert run.tasks[b].request.depends_on == parts["added"]
+        with pytest.raises(ValueError, match="STALE_GRAPH"):
+            run.replan(invalid)
+        merged = run.replan(
+            Replan(
+                change_id="join", graph_version=3, operation="merge", targets=parts["added"], additions=[request("z")]
+            )
+        )
+        assert run.tasks[b].request.depends_on == merged["added"]
+        run.replan(Replan(change_id="unlink", graph_version=4, operation="dependencies", targets=[b]))
+        assert run.status(b)["state"] == "queued"
+        with pytest.raises(ValueError, match="REPLAN_LIMIT"):
+            run.replan(Replan(change_id="loop", graph_version=5, operation="refresh", targets=[b]))
+
+
+def test_selective_refresh_and_recovery(tmp_path, provider):
+    (tmp_path / "a.py").write_text("line one")
+    cfg = MultiAgentConfig(checkpoint=True, workers=2)
+    run = RunScheduler(cfg, tmp_path, "goal", provider, {})
+    resume = cfg.model_copy(update={"resume_id": run.run_id})
+    try:
+        with pytest.raises(ValueError, match="leased"):
+            RunScheduler(resume, tmp_path, "goal", provider, {})
+        a = run.submit(
+            request("probe", role=dict(name="auditor", instructions="inspect", tools=["read_file", "submit_result"]))
+        )["task_id"]
+        b = run.submit(request("consumer", depends_on=[a]))["task_id"]
+        c = run.submit(request("other"))["task_id"]
+        first = accept(run, a)
+        assert first["result"]["proposal"]["operation"] == "split"
+        original = accept(run, b)
+        independent = accept(run, c)
+        report = run.replan(Replan(change_id="r", graph_version=3, operation="refresh", targets=[a]))
+        assert set(report["affected"]) == {a, b}
+        assert accept(run, a)["attempt_id"] == 2
+        assert run.wait(b, 10)["state"] == "accepted"
+        assert run.status(b)["agent_id"] == original["agent_id"]
+        assert run.status(c)["agent_id"] == independent["agent_id"]
+    finally:
+        run.close(suspend=True)
+    assert b"fixture-only" not in (run.events.parent / "scheduler.sqlite3").read_bytes()
+    with pytest.raises(ValueError, match="same workspace"):
+        RunScheduler(resume, tmp_path, "changed", provider, {})
+    with closing(RunScheduler(resume, tmp_path, "goal", provider, {})) as restored:
+        assert restored.status(b)["inbox"] == original["inbox"]
+        assert restored.status(c)["agent_id"] == independent["agent_id"]
+        assert restored.status()["running"] == 0
+        assert restored.graph_version == 4
+        (tmp_path / "a.py").write_text("line one revised")
+        restored.replan(Replan(change_id="changed", graph_version=4, operation="refresh", targets=[a]))
+        changed = accept(restored, a)
+        result = accept(restored, b)
+        assert result["consumed"][a] == changed["output_version"] != first["output_version"]
+        assert result["agent_id"] != original["agent_id"] and result["attempt_id"] == 2
+        assert restored.status(c)["agent_id"] == independent["agent_id"]
+    with pytest.raises(ValueError, match="closed"):
+        RunScheduler(resume, tmp_path, "goal", provider, {})
+
+
+def test_resume_interrupted_worker_and_reject_old_owner(tmp_path, provider):
+    (tmp_path / "a.py").write_text("line one")
+    cfg = MultiAgentConfig(checkpoint=True, workers=1)
+    run = RunScheduler(cfg, tmp_path, "goal", provider, {})
+    try:
+        task = run.submit(request("A"))["task_id"]
+        with run.condition:
+            assert run.condition.wait_for(lambda: run.status(task)["state"] == "running", 10)
+            old = run.status(task)
+    finally:
+        run.close(suspend=True)
+    with closing(
+        RunScheduler(cfg.model_copy(update={"resume_id": run.run_id}), tmp_path, "goal", provider, {})
+    ) as recovered:
+        result = recovered.wait(task, 60)
+        assert result["attempt_id"] == 2 and result["agent_id"] != old["agent_id"]
+        with pytest.raises(ValueError, match="current"):
+            recovered.review(Review(task_id=task, attempt_id=1, input_version=old["input_version"], accept=True))
+        accept(recovered, task)
+
+
+def test_expired_owner_cannot_overwrite_checkpoint(tmp_path):
+    store = RunStore(tmp_path, 3, False)
+    try:
+        store.save({"closed": False, "state": "first"})
+        time.sleep(3.2)
+        store.check()
+        store.stop.set()
+        store.thread.join()
+        time.sleep(3.2)
+        successor = RunStore(tmp_path, 3, True)
+        try:
+            assert successor.saved["state"] == "first"
+            successor.save({"closed": False, "state": "second"})
+            with pytest.raises(LeaseLost):
+                store.save({"closed": False, "state": "stale"})
+        finally:
+            successor.release()
+    finally:
+        store.release()
+
+
+def test_concurrent_graph_versions(tmp_path):
+    (tmp_path / "a.py").write_text("line one")
+    with closing(RunScheduler(MultiAgentConfig(), tmp_path, "goal", {}, {})) as run:
+
+        def publish(key):
+            return run.replan(Replan(graph_version=0, change_id=key, operation="add", additions=[request(key)]))
+
+        with ThreadPoolExecutor(2) as pool:
+            attempts = [pool.submit(publish, key) for key in ("one", "two")]
+        assert sum(a.exception() is None for a in attempts) == 1
+        assert [str(a.exception()) for a in attempts if a.exception()] == ["STALE_GRAPH"]
+        assert run.graph_version == len(run.tasks) == 1
+
+
+def test_resume_editor_reverify_and_apply_once(repo, provider):
+    cfg = MultiAgentConfig(checkpoint=True, write_roots=["."])
+    run = RunScheduler(cfg, repo, "edit", provider, {})
+    resume = cfg.model_copy(update={"resume_id": run.run_id})
+    try:
+        key = run.submit(edit("once", "a.py"))["task_id"]
+        accepted = accept(run, key)
+        run.integrate()
+    finally:
+        run.close(suspend=True)
+    restored = RunScheduler(resume, repo, "edit", provider, {})
+    try:
+        assert restored.status(key)["output_version"] == accepted["output_version"]
+        assert restored.workspace.verified is None
+        commit = restored.integrate()["commit"]
+        result = restored.apply(commit, True)
+        assert result == restored.apply(commit, True)
+        assert (repo / "a.py").read_text().count("return 42") == 1
+    finally:
+        restored.close(suspend=True)
+    with pytest.raises(ValueError, match="Reconcile"):
+        RunScheduler(resume, repo, "edit", provider, {})

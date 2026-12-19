@@ -38,13 +38,19 @@ def run(
     output: Path = typer.Option(Path(".bingo/last.traj.json"), "--output", "-o"),
     yolo: bool = typer.Option(False, "--yolo", help="Execute actions without interactive confirmation."),
     compression: bool | None = typer.Option(None, "--compression/--no-compression"),
+    resume_run: str | None = typer.Option(None, "--resume-run", help="Resume a checkpointed delegation run by ID."),
 ) -> None:
     """Run a repair task with Bingo's tools."""
     config = load_config(config_spec, model)
     context = ContextConfig.model_validate(config.get("bingo", {}).get("context", {}))
     if compression is not None:
         context.enabled = compression
-    multi = MultiAgentConfig.model_validate(config.get("bingo", {}).get("multi_agent", {}))
+    options = dict(config.get("bingo", {}).get("multi_agent", {}))
+    if resume_run:
+        options.update(enabled=True, resume_id=resume_run)
+    multi = MultiAgentConfig.model_validate(options)
+    if multi.resume_id and not multi.enabled:
+        raise typer.BadParameter("Recovery needs multi_agent.enabled=true")
     config["agent"].update(output_path=output)
     if yolo:
         config["agent"].update(mode="yolo", confirm_exit=False)
@@ -71,9 +77,13 @@ def run(
                 settings.get("cost_limit", 3),
                 settings.get("wall_time_limit_seconds", 0),
             )
-            stack.callback(scheduler.close)
+            stack.push(scheduler.on_exit)
             typer.echo(f"Delegation events: {scheduler.events}")
             settings["system_template"] += PROMPT
+            if multi.resume_id:
+                settings["system_template"] += (
+                    "\nRecovering an interrupted run. Call task_status first. Inspect the checkout before acting. Do not blindly repeat commands."
+                )
             if multi.write_roots:
                 settings["system_template"] += EDIT_PROMPT + "\nAllowed write roots: {{ write_roots }}"
             env = SupervisorEnvironment(env, scheduler)

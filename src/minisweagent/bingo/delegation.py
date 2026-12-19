@@ -4,7 +4,7 @@ import hashlib
 import json
 import stat
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -25,11 +25,28 @@ class MultiAgentConfig(ToolArguments):
     check_image: str = ""
     checks: list[list[str]] = Field(default_factory=list, max_length=8)
     check_timeout: int = Field(default=120, ge=1, le=900)
+    max_replans: int = Field(default=8, ge=1, le=64)
+    max_no_progress: int = Field(default=3, ge=1, le=16)
+    run_seconds: int = Field(default=3600, ge=1, le=86400)
+    checkpoint: bool = False
+    resume_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    lease_seconds: int = Field(default=30, ge=3, le=300)
 
 
 class Budget(ToolArguments):
     calls: int = Field(default=4, ge=1, le=20)
     seconds: float = Field(default=90, gt=0, le=1800)
+
+
+class RoleSpec(ToolArguments):
+    """A task-local specialization. Only existing leaf tools can be combined."""
+
+    name: Identifier
+    instructions: Text
+    tools: list[Literal["read_file", "replace_text", "submit_result"]] = Field(min_length=2, max_length=3)
+    protocol: Literal["evidence-v1"] = "evidence-v1"
+    depth: Literal[1] = 1
+    max_calls: int = Field(default=4, ge=1, le=20)
 
 
 class DelegateRequest(ToolArguments):
@@ -45,6 +62,27 @@ class DelegateRequest(ToolArguments):
     capabilities: list[Text] = Field(default_factory=lambda: ["read_code"], min_length=1)
     depends_on: list[Identifier] = Field(default_factory=list, max_length=8)
     budget: Budget = Field(default_factory=Budget)
+    role: RoleSpec | None = None
+
+
+class Replan(ToolArguments):
+    """Approve a versioned plan change. For dependencies use one target and depends_on.
+    Split replaces one target by multiple additions, merge replaces multiple by one.
+    Refresh reruns targets and revalidates descendants. Use fresh request IDs for additions."""
+
+    change_id: Identifier
+    graph_version: int = Field(ge=0)
+    operation: Literal["add", "split", "merge", "dependencies", "refresh"]
+    targets: list[Identifier] = Field(default_factory=list, max_length=16)
+    additions: list[DelegateRequest] = Field(default_factory=list, max_length=8)
+    depends_on: list[Identifier] = Field(default_factory=list, max_length=8)
+
+
+class Proposal(ToolArguments):
+    operation: Literal["add", "split", "merge", "dependencies"]
+    reason: Text
+    goals: list[Text] = Field(default_factory=list, max_length=8)
+    related_tasks: list[Identifier] = Field(default_factory=list, max_length=8)
 
 
 class Status(ToolArguments):
@@ -120,6 +158,7 @@ class TaskResult(ToolArguments):
 
     summary: str = Field(min_length=1, max_length=3000)
     evidence: list[Evidence] = Field(min_length=1, max_length=5)
+    proposal: Proposal | None = None
 
     def check(self, files: dict[str, str]) -> None:
         for item in self.evidence:
@@ -141,9 +180,13 @@ TOOLS = {
     "review_task": Review,
     "cancel_task": Cancel,
     "retry_task": Retry,
+    "replan_tasks": Replan,
 }
 
 PROMPT = """
+Use task_status for graph_version, task IDs and recovery. Worker proposals are suggestions only.
+Use replan_tasks after checking scope. Refresh changed inputs; unchanged downstream outputs can be reused.
+Optional role tools must be read_file and submit_result, plus replace_text for editing only.
 You may delegate independent read-only code investigations with delegate_task.
 Inspect available paths first. For investigations use capability read_code, exact source files only, and no writes.
 Submit independent requests before waiting. Use wait_task then review_task on pending_review

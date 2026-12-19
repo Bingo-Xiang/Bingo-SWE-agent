@@ -2,6 +2,8 @@
 
 本文说明默认的只读委派。需要子 Agent 并行修改已有文件时，另见[第三阶段并行编辑](multi-agent-editing.md)。
 
+需要调整依赖、复用上游结果或恢复中断任务时，参见[第四阶段增量重规划与故障恢复](multi-agent-recovery.md)。
+
 在目标仓库运行。使用支持工具调用的模型，凭据沿用 Bingo 的本地配置。以下 PowerShell 示例针对本项目，模型名可替换。
 
 ```powershell
