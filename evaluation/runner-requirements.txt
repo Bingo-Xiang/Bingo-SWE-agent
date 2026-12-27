@@ -1,0 +1,6 @@
+# In addition to the installed Bingo project
+pyarrow>=12
+filelock>=3
+requests>=2
+python-dotenv>=1
+PyYAML>=6

@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bingo · Verified 评测</title><style>
+*{box-sizing:border-box}body{background:#f1f5f8;color:#182942;font:14px/1.6 system-ui;margin:3vw}h1{margin:4px 0}h2{font-size:16px}small{color:#536880}
+section,article{background:white;border:1px solid #dde5ed;border-radius:13px;padding:18px;min-width:0;overflow:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px;margin:18px 0}
+#top{display:flex;flex-wrap:wrap;gap:24px;align-items:center}b{display:block;font-size:21px}
+.ring{border-radius:50%;padding:10px}.ring b{width:91px;line-height:91px;text-align:center;border-radius:50%;background:white}
+.bar{height:7px;background:#dfe7f0;border-radius:8px;margin:4px 0 9px}.bar i{display:block;background:#087f78;height:100%;border-radius:8px}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #e5ebf1;padding:9px;text-align:left;white-space:nowrap}
+th,summary{cursor:pointer;color:#12635d}input,select{padding:8px;border-radius:6px;border:1px solid #ddd;margin:6px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:80vw;max-height:440px;overflow:auto}
+</style><small>BINGO / SWE-BENCH VERIFIED</small><h1 id="title"></h1><div id="sub"></div>
+<section id="top"></section><div class="grid" id="charts"></div>
+<section id="comparison" hidden><h2>与上一个可比版本对照</h2><div id="changes"></div></section>
+<section><h2>任务明细</h2><input placeholder="搜索仓库或任务" id="q"><select id="filter"><option value="">全部状态</option></select>
+<table><thead id="head"></thead><tbody id="body"></tbody></table><details><summary>全部指标及运行配置</summary><pre id="all"></pre></details></section>
+<script>
+const {meta,rows,m,trend,comparison}=__DATA__;
+const $=id=>document.getElementById(id),esc=v=>String(v??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),num=v=>v==null?'—':Number(v.toFixed(6)),pct=v=>v==null?'—':(100*v).toFixed(1)+'%';
+$('title').textContent=({mock:'模拟验证 · 非真实成绩',gold:'Gold 环境验证 · 非 Agent 成绩',agent:'Bingo 修复评测'})[meta.kind]+' / '+meta.mode;
+$('sub').textContent=meta.version+' · '+meta.id+' · 缺失数据以 — 表示。成功率按全部选中任务计算，存在环境异常时不用于版本比较。';
+$('top').innerHTML='<div title="Resolved Rate" class="ring" style="background:conic-gradient(#0d9488 '+pct(m.resolved_rate)+',#e9eff5 0)"><b>'+pct(m.resolved_rate)+'</b></div><strong>解决率</strong>'+Object.entries({'选中任务':m.tasks,'已解决':m.resolved,'失败':m.failed,'环境异常':m.infrastructure,'Token':m.tokens,'执行秒数':m.duration,'费用 USD':m.cost,'单次成功 USD':m.cost_per_success}).map(([k,v])=>'<div>'+k+'<b>'+(typeof v==='string'?v:num(v))+'</b></div>').join('');
+function bars(title,a,rate=false){let max=rate?1:Math.max(...a.map(x=>x[1]||0),1e-9);$('charts').innerHTML+='<article><h2>'+title+'</h2>'+(a.map(([k,v])=>esc(k)+'　'+(rate?pct(v):num(v))+'<div class="bar"><i style="width:'+100*(v||0)/max+'%"></i></div>').join('')||'暂无可用数据')+'</article>'}
+for(let [key,label] of [['repo','按仓库统计解决率'],['difficulty','按难度统计解决率']]){
+ bars(label,[...new Set(rows.map(r=>r[key]))].map(k=>{let a=rows.filter(r=>r[key]===k);return [k,a.filter(r=>r.resolved).length/a.length]}),true)}
+for(let [k,t] of [['tokens','Token 分布'],['duration','执行时间（秒）'],['calls','工具调用次数']])bars(t,rows.map(r=>[r.instance_id,r[k]]));
+let failures=new Map();for(let r of rows)if(!r.resolved){let k=r.reason||r.status;failures.set(k,(failures.get(k)||0)+1)}bars('失败与未完成原因',[...failures]);
+bars('历史解决率',trend.map(t=>[t.version+' / '+t.id.slice(0,15),t.metrics.resolved_rate]),true);
+bars('解决率与总费用（USD）',trend.map(t=>[t.version+' / '+pct(t.metrics.resolved_rate),t.metrics.cost]));
+if(comparison){
+ $('comparison').hidden=false;
+ const {previous,delta,gained,lost,both_failed}=comparison;
+ $('changes').textContent=['基准 '+previous,'解决率变化 '+num(delta.resolved_rate*100)+' 个百分点','Token 变化 '+num(delta.tokens),'用时变化（秒） '+num(delta.duration),'费用变化（USD） '+num(delta.cost),'新增解决 '+(gained.join(', ')||'无'),'退化 '+(lost.join(', ')||'无'),'均未解决 '+(both_failed.join(', ')||'无')].join('　');
+}
+$('all').textContent=JSON.stringify({m,meta},null,2);
+const labels={infra:'环境异常',pending:'待执行',cancelled:'已取消',resolved:'已解决',empty:'空补丁',failed:'未解决'};
+const fields={instance_id:'任务 / 展开轨迹',repo:'仓库',difficulty:'难度',status:'状态',exit:'终止原因',resolved:'解决',f2p:'F2P',p2p:'P2P',steps:'步数',calls:'工具',tokens:'Token',duration:'秒',cost:'USD',reason:'失败原因'};
+for(let s of new Set(rows.map(r=>r.status)))$('filter').add(new Option(labels[s]||s,s));
+let dir=1;for(let [k,v] of Object.entries(fields)){let th=document.createElement('th');th.textContent=v+' ↕';th.onclick=()=>{dir*=-1;rows.sort((a,b)=>dir*String(a[k]).localeCompare(String(b[k]),'zh',{numeric:true}));show()};$('head').append(th)}
+function show(){$('body').innerHTML=rows.filter(r=>(!$('filter').value||r.status===$('filter').value)&&(r.instance_id+' '+r.repo).toLowerCase().includes($('q').value.toLowerCase())).map(r=>'<tr>'+Object.keys(fields).map(k=>'<td>'+(k==='instance_id'?'<details><summary>'+esc(r[k])+'</summary><pre>'+'问题描述\n'+esc(r.issue)+'\n'+'执行时间线\n'+esc(r.events.map(e=>(e.time?new Date(e.time*1000).toLocaleTimeString():'')+'  '+e.kind+'  '+JSON.stringify(e,null,2)).join('\n'))+'\n'+'Git Diff\n'+esc(r.diff)+'\n'+'官方结果\n'+esc(JSON.stringify(r.official,null,2))+'</pre></details>':esc(k==='status'?labels[r[k]]:typeof r[k]==='number'?num(r[k]):r[k])+(['f2p','p2p'].includes(k)?'/'+esc(r[k+'_n']):''))+'</td>').join('')+'</tr>').join('')}
+$('q').oninput=$('filter').onchange=show;show()
+</script></html>

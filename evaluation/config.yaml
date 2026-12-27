@@ -1,0 +1,13 @@
+root: E:/agent/AgentEval
+mode: quick
+workers: 1
+min_free_gb: 30
+agent:
+  model: null
+  max_steps: 50
+  timeout: 900
+  max_tokens: 100000
+  compression: true
+  cost_limit: 3
+  pricing: {input: null, output: null, cached: null}
+harness_timeout: 1800

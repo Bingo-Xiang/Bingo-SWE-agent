@@ -1,0 +1,37 @@
+[
+  {
+    "instance_id": "pytest-dev__pytest-7205",
+    "repo": "pytest-dev/pytest",
+    "difficulty": "<15 min fix",
+    "base_commit": "5e7f1ab4bf58e473e5d7f878eb2b499d7deabd29",
+    "image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-7205:latest"
+  },
+  {
+    "instance_id": "django__django-11728",
+    "repo": "django/django",
+    "difficulty": "15 min - 1 hour",
+    "base_commit": "05457817647368be4b019314fcc655445a5b4c0c",
+    "image": "swebench/sweb.eval.x86_64.django_1776_django-11728:latest"
+  },
+  {
+    "instance_id": "sympy__sympy-12489",
+    "repo": "sympy/sympy",
+    "difficulty": "1-4 hours",
+    "base_commit": "aa9780761ad8c3c0f68beeef3a0ce5caac9e100b",
+    "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-12489:latest"
+  },
+  {
+    "instance_id": "sphinx-doc__sphinx-7910",
+    "repo": "sphinx-doc/sphinx",
+    "difficulty": "<15 min fix",
+    "base_commit": "27ac10de04697e2372d31db5548e56a7c6d9265d",
+    "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-7910:latest"
+  },
+  {
+    "instance_id": "scikit-learn__scikit-learn-14053",
+    "repo": "scikit-learn/scikit-learn",
+    "difficulty": "15 min - 1 hour",
+    "base_commit": "6ab8c86c383dd847a1be7103ad115f174fe23ffd",
+    "image": "swebench/sweb.eval.x86_64.scikit-learn_1776_scikit-learn-14053:latest"
+  }
+]

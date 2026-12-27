@@ -1,0 +1,9 @@
+[
+  {
+    "instance_id": "pytest-dev__pytest-7205",
+    "repo": "pytest-dev/pytest",
+    "difficulty": "<15 min fix",
+    "base_commit": "5e7f1ab4bf58e473e5d7f878eb2b499d7deabd29",
+    "image": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-7205:latest"
+  }
+]
